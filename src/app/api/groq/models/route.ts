@@ -1,94 +1,91 @@
-import { NextRequest, NextResponse } from "next/server";
-import { DEFAULT_GROQ_MODELS, categorizeModel } from "@/lib/default-models";
+import { NextResponse } from "next/server";
+import {
+  FALLBACK_GROQ_MODELS,
+  categorizeModel,
+  deduplicateModels,
+  isModelRetired,
+  isReasoningModel,
+} from "@/lib/models";
+import { getApiKeyFromRequest, mapGroqErrorResponse } from "@/lib/groq-server";
 import { GroqModel } from "@/types/groq";
 
-export async function GET(request: NextRequest) {
-  const apiKey = request.headers.get("x-groq-api-key") || process.env.GROQ_API_KEY;
+interface RawGroqModelItem {
+  id: string;
+  object?: string;
+  created?: number;
+  owned_by?: string;
+  active?: boolean;
+  context_window?: number;
+  max_completion_tokens?: number;
+  max_output_tokens?: number;
+}
 
-  if (!apiKey || apiKey.trim() === "") {
-    return NextResponse.json(
-      { 
-        error: "No Groq API Key provided. Enter your API key (gsk_...) in the BYOK settings to load live models.",
-        fallbackModels: DEFAULT_GROQ_MODELS 
-      },
-      { status: 401 }
-    );
+export async function GET(request: Request) {
+  const apiKey = getApiKeyFromRequest(request);
+
+  if (!apiKey) {
+    return NextResponse.json({
+      models: FALLBACK_GROQ_MODELS,
+      count: FALLBACK_GROQ_MODELS.length,
+      source: "fallback",
+    });
   }
 
   try {
-    const res = await fetch("https://api.groq.com/openai/v1/models", {
+    const upstream = await fetch("https://api.groq.com/openai/v1/models", {
+      method: "GET",
       headers: {
-        Authorization: `Bearer ${apiKey.trim()}`,
+        Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
       cache: "no-store",
+      signal: request.signal,
     });
 
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      const message = errData?.error?.message || `Groq API responded with status ${res.status}`;
-      return NextResponse.json(
-        { 
-          error: message, 
-          status: res.status,
-          fallbackModels: DEFAULT_GROQ_MODELS 
-        }, 
-        { status: res.status }
-      );
+    if (!upstream.ok) {
+      return mapGroqErrorResponse(upstream);
     }
 
-    const data = await res.json();
-    const rawList: { id: string; [key: string]: unknown }[] = data.data || [];
+    const json = await upstream.json();
+    const rawList: RawGroqModelItem[] = Array.isArray(json?.data) ? json.data : [];
 
-    const DECOMMISSIONED_KEYWORDS = [
-      "compound",
-      "deepseek-r1-distill-llama-70b",
-      "llama-3.1-70b-versatile",
-      "llama3-70b-8192",
-      "llama3-8b-8192",
-      "mixtral-8x7b",
-      "qwen-qwq-32b",
-      "gemma2-9b-it",
-      "gemma-7b-it",
-      "llama-3.2-11b-vision-preview",
-      "llama-3.2-90b-vision-preview",
-      "llama-3.3-70b-versatile",
-    ];
+    const filtered: GroqModel[] = deduplicateModels(
+      rawList
+        .filter((m) => m && typeof m.id === "string" && !isModelRetired(m.id))
+        .map((m) => ({
+          id: m.id,
+          object: m.object,
+          created: m.created,
+          owned_by: m.owned_by,
+          active: m.active ?? true,
+          context_window: m.context_window || 131072,
+          max_output_tokens: m.max_completion_tokens ?? m.max_output_tokens ?? 8192,
+          max_completion_tokens: m.max_completion_tokens,
+          category: categorizeModel(m.id),
+          supports_reasoning: isReasoningModel(m.id),
+        }))
+    );
 
-    // Filter out decommissioned or deprecated models strictly
-    const filtered = rawList.filter((m) => {
-      const id = m.id.toLowerCase();
-      return !DECOMMISSIONED_KEYWORDS.some((kw) => id === kw || id.includes(kw));
-    });
-
-    // Merge live models with known metadata
-    const enrichedModels: GroqModel[] = filtered.map((m) => {
-      const defaultInfo = DEFAULT_GROQ_MODELS.find((d) => d.id === m.id);
-      return {
-        id: m.id,
-        owned_by: (m.owned_by as string) || "groq",
-        active: (m.active as boolean) ?? true,
-        category: defaultInfo?.category || categorizeModel(m.id),
-        context_window: (m.context_window as number) || defaultInfo?.context_window || 8192,
-        max_output_tokens: (m.max_output_tokens as number) || defaultInfo?.max_output_tokens || 4096,
-        description: defaultInfo?.description || `Groq LPU accelerated model: ${m.id}`,
-        speed_estimate: defaultInfo?.speed_estimate || "~500 tok/s",
-      };
-    });
+    filtered.sort((a, b) => a.id.localeCompare(b.id));
 
     return NextResponse.json({
-      models: enrichedModels.length > 0 ? enrichedModels : DEFAULT_GROQ_MODELS,
-      count: enrichedModels.length > 0 ? enrichedModels.length : DEFAULT_GROQ_MODELS.length,
-      source: "live_groq_api",
+      models: filtered,
+      count: filtered.length,
+      source: "live",
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to connect to Groq API";
+  } catch (err) {
+    if (request.signal.aborted) {
+      return NextResponse.json({ error: "Request cancelled.", code: "aborted" }, { status: 499 });
+    }
     return NextResponse.json(
-      { 
-        error: message, 
-        fallbackModels: DEFAULT_GROQ_MODELS 
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to reach Groq API to validate key and fetch models.",
+        code: "upstream_error",
       },
-      { status: 500 }
+      { status: 502 }
     );
   }
 }

@@ -1,75 +1,79 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
+import { ORPHEUS_VOICES } from "@/lib/models";
+import {
+  getApiKeyFromRequest,
+  mapGroqErrorResponse,
+  unauthorizedKeyResponse,
+} from "@/lib/groq-server";
 
-export const maxDuration = 60;
-
-export async function POST(request: NextRequest) {
-  const apiKey = request.headers.get("x-groq-api-key") || process.env.GROQ_API_KEY;
-
-  if (!apiKey || apiKey.trim() === "") {
-    return NextResponse.json(
-      { error: "No Groq API Key provided. Enter your API key (gsk_...) in the BYOK settings." },
-      { status: 401 }
-    );
+export async function POST(request: Request) {
+  const apiKey = getApiKeyFromRequest(request);
+  if (!apiKey) {
+    return unauthorizedKeyResponse();
   }
 
   try {
     const body = await request.json();
-    const {
-      model = "orpheus-v1-english",
-      input,
-      voice = "alloy",
-      response_format = "mp3",
-      speed = 1.0,
-    } = body;
+    const model = String(body?.model || "canopylabs/orpheus-v1-english").trim();
+    const input = typeof body?.input === "string" ? body.input.trim() : "";
 
-    if (!input || typeof input !== "string" || !input.trim()) {
-      return NextResponse.json({ error: "Missing required parameter: input" }, { status: 400 });
-    }
-
-    const groqPayload = {
-      model,
-      input: input.trim(),
-      voice,
-      response_format,
-      speed: Number(speed),
-    };
-
-    const startTime = Date.now();
-
-    // Call Groq /v1/audio/speech endpoint
-    const groqRes = await fetch("https://api.groq.com/openai/v1/audio/speech", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey.trim()}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(groqPayload),
-    });
-
-    if (!groqRes.ok) {
-      const errJson = await groqRes.json().catch(() => ({}));
+    if (!input) {
       return NextResponse.json(
-        { error: errJson?.error?.message || `Groq TTS error: status ${groqRes.status}` },
-        { status: groqRes.status }
+        { error: "Enter text to synthesize.", code: "bad_request" },
+        { status: 400 }
       );
     }
 
-    const contentType = response_format === "wav" ? "audio/wav" : "audio/mpeg";
+    const isArabic = model.toLowerCase().includes("arabic");
+    const validVoices = isArabic
+      ? ORPHEUS_VOICES.arabic.map((v) => v.id)
+      : ORPHEUS_VOICES.english.map((v) => v.id);
 
-    // Stream the audio binary stream directly back to the browser
-    if (!groqRes.body) {
-      return NextResponse.json({ error: "Empty audio stream returned from Groq" }, { status: 500 });
+    const requestedVoice = String(body?.voice || "").trim();
+    const voice = validVoices.includes(requestedVoice as never)
+      ? requestedVoice
+      : validVoices[0];
+
+    // Orpheus models require wav response_format on Groq
+    const responseFormat = "wav";
+
+    const upstream = await fetch("https://api.groq.com/openai/v1/audio/speech", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        input,
+        voice,
+        response_format: responseFormat,
+      }),
+      signal: request.signal,
+    });
+
+    if (!upstream.ok) {
+      return mapGroqErrorResponse(upstream);
     }
 
-    return new Response(groqRes.body, {
+    const audioBuffer = await upstream.arrayBuffer();
+    return new Response(audioBuffer, {
+      status: 200,
       headers: {
-        "Content-Type": contentType,
-        "Cache-Control": "no-cache",
-        "X-TTS-Latency": `${Date.now() - startTime}ms`,
+        "Content-Type": "audio/wav",
+        "Cache-Control": "no-store",
       },
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Text-to-speech generation failed";
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch (err) {
+    if (request.signal.aborted) {
+      return NextResponse.json({ error: "Speech request cancelled.", code: "aborted" }, { status: 499 });
+    }
+    return NextResponse.json(
+      {
+        error: err instanceof Error ? err.message : "Speech synthesis failed.",
+        code: "upstream_error",
+      },
+      { status: 502 }
+    );
   }
 }

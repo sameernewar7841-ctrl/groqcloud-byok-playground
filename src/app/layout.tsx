@@ -1,6 +1,5 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
-import { SmoothScrollProvider } from "@/components/providers/SmoothScrollProvider";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -14,9 +13,15 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "GroqCloud API Playground | BYOK Developer Studio",
+  title: "Model Desk — Groq API Playground",
   description:
-    "Production-grade developer workstation for GroqCloud LPU inference with Bring-Your-Own-Key (BYOK) architecture, streaming chat, reasoning models, multimodal vision, Whisper speech, agent tool calling, Llama Guard safety, and batch processing.",
+    "Focused BYOK playground for experimenting with Groq API models, structured outputs, reasoning parameters, multimodal audio/vision workflows, and reproducible SDK code.",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  interactiveWidget: "resizes-content",
 };
 
 export default function RootLayout({
@@ -27,13 +32,11 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark`}
+      className={`${geistSans.variable} ${geistMono.variable} h-full`}
       suppressHydrationWarning
     >
-      <body className="h-full flex flex-col bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 overflow-hidden">
-        <SmoothScrollProvider>
-          {children}
-        </SmoothScrollProvider>
+      <body className="min-h-dvh bg-[var(--bg-canvas)] text-[var(--text-ink)] font-sans antialiased selection:bg-[var(--accent-soft)]">
+        {children}
       </body>
     </html>
   );

@@ -1,217 +1,200 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Check, Copy, X } from "lucide-react";
 import { useApiKey } from "@/context/ApiKeyContext";
 import { useWorkspace } from "@/context/WorkspaceContext";
-import { Copy, Check, X, Code2, Terminal, Layers } from "lucide-react";
+import {
+  buildNormalizedChatSpec,
+  generateCurlCode,
+  generateJavaScriptCode,
+  generatePythonCode,
+} from "@/lib/groq-request";
+
+type CodeLang = "curl" | "python" | "javascript";
 
 export function CodeExportModal() {
-  const { apiKey, activeModel } = useApiKey();
-  const { isCodeModalOpen, setIsCodeModalOpen, systemPrompt, hyperparameters } = useWorkspace();
-  const [activeLang, setActiveLang] = useState<"curl" | "typescript" | "vercel-ai">("curl");
-  const [copied, setCopied] = useState<boolean>(false);
+  const { isCodeModalOpen, closeCodeModal, codeModalSpec } = useWorkspace();
+  const {
+    systemPrompt,
+    messages,
+    composerDraft,
+    composerImages,
+    hyperparameters,
+    customTools,
+  } = useWorkspace();
+  const { selectedModel, models } = useApiKey();
+
+  const [lang, setLang] = useState<CodeLang>("python");
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!isCodeModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeCodeModal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isCodeModalOpen, closeCodeModal]);
+
+  const chatBuild = useMemo(() => {
+    const modelMeta = models.find((m) => m.id === selectedModel);
+    const enabledChatTools = customTools.filter((t) => t.enabledInChat);
+    return buildNormalizedChatSpec({
+      model: selectedModel,
+      modelMeta,
+      systemPrompt,
+      messages,
+      draftPrompt: composerDraft,
+      draftImages: composerImages,
+      hyperparameters,
+      customTools: enabledChatTools.length > 0 ? enabledChatTools : undefined,
+    });
+  }, [
+    models,
+    selectedModel,
+    systemPrompt,
+    messages,
+    composerDraft,
+    composerImages,
+    hyperparameters,
+    customTools,
+  ]);
+
+  const activeSpec = codeModalSpec ?? chatBuild.spec;
+  const warnings = codeModalSpec ? [] : chatBuild.capabilityWarnings;
+  const schemaError = codeModalSpec ? null : chatBuild.schemaError;
+
+  const snippet = useMemo(() => {
+    if (lang === "curl") return generateCurlCode(activeSpec);
+    if (lang === "python") return generatePythonCode(activeSpec);
+    return generateJavaScriptCode(activeSpec);
+  }, [lang, activeSpec]);
 
   if (!isCodeModalOpen) return null;
 
-  const keyToDisplay = apiKey || "$GROQ_API_KEY";
-
-  // Build response_format snippet
-  let responseFormatSnippet = "";
-  if (hyperparameters.structuredOutputMode === "json_mode") {
-    responseFormatSnippet = `,\n    "response_format": { "type": "json_object" }`;
-  } else if (hyperparameters.structuredOutputMode === "json_schema") {
-    responseFormatSnippet = `,\n    "response_format": {\n      "type": "json_schema",\n      "json_schema": {\n        "name": "${hyperparameters.jsonSchemaConfig.name}",\n        "schema": ${hyperparameters.jsonSchemaConfig.schema.trim()},\n        "strict": ${hyperparameters.jsonSchemaConfig.strict}\n      }\n    }`;
-  }
-
-  const getCurlCode = () => {
-    const endpoint = hyperparameters.apiMode === "responses" ? "responses" : "chat/completions";
-    return `curl -X POST "https://api.groq.com/openai/v1/${endpoint}" \\
-  -H "Authorization: Bearer ${keyToDisplay}" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "model": "${activeModel}",
-    "messages": [
-      {
-        "role": "system",
-        "content": ${JSON.stringify(systemPrompt)}
-      },
-      {
-        "role": "user",
-        "content": "Explain low-latency tensor streaming on Groq LPUs."
-      }${
-        hyperparameters.assistantPrefillEnabled && hyperparameters.assistantPrefill
-          ? `,\n      {\n        "role": "assistant",\n        "content": ${JSON.stringify(hyperparameters.assistantPrefill)}\n      }`
-          : ""
-      }
-    ],
-    "temperature": ${hyperparameters.temperature},
-    "max_completion_tokens": ${hyperparameters.maxTokens},
-    "top_p": ${hyperparameters.topP},
-    "reasoning_effort": "${hyperparameters.reasoningEffort}",
-    "stream": ${hyperparameters.stream}${responseFormatSnippet}${
-      hyperparameters.stopSequences.length > 0
-        ? `,\n    "stop": ${JSON.stringify(hyperparameters.stopSequences)}`
-        : ""
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Fallback ignored if clipboard blocked
     }
-  }'`;
-  };
-
-  const getTypeScriptCode = () => `import Groq from "groq-sdk";
-
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY || "${keyToDisplay}",
-});
-
-async function main() {
-  const completion = await groq.chat.completions.create({
-    model: "${activeModel}",
-    messages: [
-      {
-        role: "system",
-        content: ${JSON.stringify(systemPrompt)},
-      },
-      {
-        role: "user",
-        content: "Explain low-latency tensor streaming on Groq LPUs.",
-      },${
-        hyperparameters.assistantPrefillEnabled && hyperparameters.assistantPrefill
-          ? `\n      {\n        role: "assistant",\n        content: ${JSON.stringify(hyperparameters.assistantPrefill)},\n      },`
-          : ""
-      }
-    ],
-    temperature: ${hyperparameters.temperature},
-    max_completion_tokens: ${hyperparameters.maxTokens},
-    top_p: ${hyperparameters.topP},
-    stream: ${hyperparameters.stream ? "true" : "false"},${
-      hyperparameters.stopSequences.length > 0
-        ? `\n    stop: ${JSON.stringify(hyperparameters.stopSequences)},`
-        : ""
-    }${
-      hyperparameters.structuredOutputMode === "json_mode"
-        ? `\n    response_format: { type: "json_object" },`
-        : hyperparameters.structuredOutputMode === "json_schema"
-        ? `\n    response_format: {\n      type: "json_schema",\n      json_schema: {\n        name: "${hyperparameters.jsonSchemaConfig.name}",\n        schema: ${hyperparameters.jsonSchemaConfig.schema.trim()},\n        strict: ${hyperparameters.jsonSchemaConfig.strict},\n      },\n    },`
-        : ""
-    }
-  });
-
-  ${
-    hyperparameters.stream
-      ? `for await (const chunk of completion) {
-    process.stdout.write(chunk.choices[0]?.delta?.content || "");
-  }`
-      : `console.log(completion.choices[0]?.message?.content);`
-  }
-}
-
-main();`;
-
-  const getVercelAiSdkCode = () => `import { createGroq } from "@ai-sdk/groq";
-import { streamText } from "ai";
-
-const groq = createGroq({
-  apiKey: process.env.GROQ_API_KEY || "${keyToDisplay}",
-});
-
-export async function POST(req: Request) {
-  const { messages } = await req.json();
-
-  const result = streamText({
-    model: groq("${activeModel}"),
-    system: ${JSON.stringify(systemPrompt)},
-    messages,
-    temperature: ${hyperparameters.temperature},
-    maxOutputTokens: ${hyperparameters.maxTokens},
-    topP: ${hyperparameters.topP},
-  });
-
-  return result.toDataStreamResponse();
-}`;
-
-  const getActiveCode = () => {
-    switch (activeLang) {
-      case "curl":
-        return getCurlCode();
-      case "typescript":
-        return getTypeScriptCode();
-      case "vercel-ai":
-        return getVercelAiSdkCode();
-    }
-  };
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(getActiveCode());
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
-      <div 
-        className="w-full max-w-2xl bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) closeCodeModal();
+      }}
+    >
+      <div
         role="dialog"
+        aria-modal="true"
+        aria-labelledby="code-export-title"
+        className="flex max-h-[88dvh] w-full max-w-3xl flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-xl"
       >
-        {/* Header */}
-        <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Code2 className="w-4 h-4 text-[#F55036]" />
-            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              API Request Code Exporter
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-3.5">
+          <div className="min-w-0">
+            <h2
+              id="code-export-title"
+              className="text-base font-semibold text-[var(--text-ink)]"
+            >
+              View code · {activeSpec.title}
             </h2>
+            <p className="truncate font-mono text-xs text-[var(--text-subtle)]">
+              {activeSpec.method} {activeSpec.upstreamUrl}
+            </p>
           </div>
           <button
-            onClick={() => setIsCodeModalOpen(false)}
-            className="p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 rounded transition-colors"
+            type="button"
+            onClick={closeCodeModal}
+            aria-label="Close code export dialog"
+            className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-ink)]"
           >
-            <X className="w-4 h-4" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Language Tabs & Copy Button */}
-        <div className="px-5 py-2.5 bg-zinc-50 dark:bg-zinc-950/50 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
-          <div className="flex items-center gap-1">
-            {[
-              { id: "curl", label: "cURL" },
-              { id: "typescript", label: "TypeScript (groq-sdk)" },
-              { id: "vercel-ai", label: "Vercel AI SDK (@ai-sdk/groq)" },
-            ].map((lang) => (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-5 py-2.5">
+          <div className="flex items-center gap-1" role="tablist" aria-label="Language">
+            {(
+              [
+                { id: "python", label: "Python" },
+                { id: "javascript", label: "JavaScript" },
+                { id: "curl", label: "cURL" },
+              ] as const
+            ).map((tab) => (
               <button
-                key={lang.id}
-                onClick={() => setActiveLang(lang.id as typeof activeLang)}
-                className={`px-3 py-1 text-xs rounded-md font-mono transition-colors ${
-                  activeLang === lang.id
-                    ? "bg-zinc-200 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-semibold"
-                    : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={lang === tab.id}
+                onClick={() => setLang(tab.id)}
+                className={`rounded-md px-3 py-1 text-[14px] font-medium transition-colors ${
+                  lang === tab.id
+                    ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-ink)]"
                 }`}
               >
-                {lang.label}
+                {tab.label}
               </button>
             ))}
           </div>
 
-          <button
-            onClick={handleCopy}
-            className="flex items-center gap-1.5 px-3 py-1 text-xs font-mono font-medium text-zinc-700 dark:text-zinc-300 bg-white dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 rounded border border-zinc-200 dark:border-zinc-700 transition-colors"
-          >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copied ? "Copied" : "Copy"}</span>
-          </button>
+          <div className="flex items-center gap-3">
+            <span className="font-mono text-xs text-[var(--text-subtle)]">
+              Uses <code>GROQ_API_KEY</code> env var
+            </span>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[14px] font-medium text-[var(--text-ink)] hover:border-[var(--border-strong)]"
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
-        {/* Code View */}
-        <div className="p-5 overflow-auto bg-zinc-950 text-zinc-100 font-mono text-xs leading-relaxed select-text max-h-[460px]">
-          <pre>{getActiveCode()}</pre>
-        </div>
+        {(schemaError || warnings.length > 0) && (
+          <div className="space-y-1 border-b border-[var(--border-hairline)] bg-amber-500/10 px-5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+            {schemaError && (
+              <p className="flex items-center gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  JSON Schema is invalid ({schemaError}), so{" "}
+                  <code>response_format</code> was omitted until fixed.
+                </span>
+              </p>
+            )}
+            {warnings.map((w) => (
+              <p key={w} className="flex items-center gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>{w}</span>
+              </p>
+            ))}
+          </div>
+        )}
 
-        {/* Footer */}
-        <div className="px-5 py-3 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-950/40">
-          <span>Targeting Model: <code className="text-zinc-800 dark:text-zinc-200 font-semibold">{activeModel}</code></span>
-          <button
-            onClick={() => setIsCodeModalOpen(false)}
-            className="px-3 py-1 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-300 dark:hover:bg-zinc-700 transition-colors"
-          >
-            Done
-          </button>
+        <div className="flex-1 overflow-auto bg-[#181715] p-5 text-[#f4f1ea]">
+          <pre className="font-mono text-[13px] leading-relaxed whitespace-pre">
+            <code>{snippet}</code>
+          </pre>
         </div>
       </div>
     </div>

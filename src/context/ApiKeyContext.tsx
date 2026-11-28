@@ -1,174 +1,308 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
-import { GroqModel } from "@/types/groq";
-import { DEFAULT_GROQ_MODELS, isChatModel } from "@/lib/default-models";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  FALLBACK_GROQ_MODELS,
+  pickPreferredChatModel,
+} from "@/lib/models";
+import { GroqModel, StorageType } from "@/types/groq";
 
-export type StorageType = "localStorage" | "sessionStorage";
+const SAVED_KEY_STORAGE = "model_desk_groq_api_key";
+const SAVED_REMEMBER_STORAGE = "model_desk_remember_key";
+const SAVED_MODEL_STORAGE = "model_desk_selected_model";
+const LEGACY_KEYS = ["groq_api_key", "groq_storage_type"];
+
+interface ConnectResult {
+  ok: boolean;
+  error?: string;
+}
 
 interface ApiKeyContextType {
-  apiKey: string;
+  apiKey: string | null;
   storageType: StorageType;
-  isValidated: boolean | null;
+  isConnected: boolean;
+  models: GroqModel[];
+  modelSource: "live" | "fallback";
+  selectedModel: string;
+  setSelectedModel: (modelId: string) => void;
   isValidating: boolean;
   validationError: string | null;
-  models: GroqModel[];
-  activeModel: string;
+  clearValidationError: () => void;
   isKeyModalOpen: boolean;
-  setActiveModel: (model: string) => void;
-  setIsKeyModalOpen: (open: boolean) => void;
-  saveApiKey: (key: string, storage: StorageType) => Promise<boolean>;
-  clearApiKey: () => void;
+  openKeyModal: () => void;
+  closeKeyModal: () => void;
+  validateAndConnect: (
+    candidateKey: string,
+    rememberInBrowser: boolean
+  ) => Promise<ConnectResult>;
+  disconnect: () => void;
   refreshModels: () => Promise<void>;
+  registerComposerFocus: (fn: () => void) => void;
+  focusComposer: () => void;
 }
 
 const ApiKeyContext = createContext<ApiKeyContextType | undefined>(undefined);
 
-const STORAGE_KEY = "groq_byok_api_key";
-const STORAGE_TYPE_KEY = "groq_byok_storage_type";
+function clearStoredSecrets() {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(SAVED_KEY_STORAGE);
+    window.localStorage.removeItem(SAVED_REMEMBER_STORAGE);
+    window.sessionStorage.removeItem(SAVED_KEY_STORAGE);
+    for (const legacy of LEGACY_KEYS) {
+      window.localStorage.removeItem(legacy);
+      window.sessionStorage.removeItem(legacy);
+    }
+  } catch {
+    // Ignore storage access restrictions
+  }
+}
 
 export function ApiKeyProvider({ children }: { children: React.ReactNode }) {
-  const [apiKey, setApiKey] = useState<string>("");
-  const [storageType, setStorageType] = useState<StorageType>("localStorage");
-  const [isValidated, setIsValidated] = useState<boolean | null>(null);
-  const [isValidating, setIsValidating] = useState<boolean>(false);
+  const [apiKey, setApiKey] = useState<string | null>(null);
+  const [storageType, setStorageType] = useState<StorageType>("memory");
+  const [models, setModels] = useState<GroqModel[]>(FALLBACK_GROQ_MODELS);
+  const [modelSource, setModelSource] = useState<"live" | "fallback">("fallback");
+  const [selectedModel, setSelectedModelState] = useState<string>(
+    "openai/gpt-oss-20b"
+  );
+  const [isValidating, setIsValidating] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [models, setModels] = useState<GroqModel[]>(DEFAULT_GROQ_MODELS);
-  const [activeModel, setActiveModel] = useState<string>("openai/gpt-oss-20b");
-  const [isKeyModalOpen, setIsKeyModalOpen] = useState<boolean>(false);
+  const [isKeyModalOpen, setIsKeyModalOpen] = useState(false);
 
-  const validateAndFetchModels = useCallback(async (keyToTest: string): Promise<boolean> => {
-    if (!keyToTest || keyToTest.trim() === "") {
-      setIsValidated(null);
-      setValidationError(null);
-      setModels(DEFAULT_GROQ_MODELS);
-      return false;
+  const composerFocusRef = useRef<(() => void) | null>(null);
+  const wasModalOpenRef = useRef(false);
+
+  const registerComposerFocus = useCallback((fn: () => void) => {
+    composerFocusRef.current = fn;
+  }, []);
+
+  const focusComposer = useCallback(() => {
+    composerFocusRef.current?.();
+  }, []);
+
+  useEffect(() => {
+    if (wasModalOpenRef.current && !isKeyModalOpen) {
+      composerFocusRef.current?.();
     }
+    wasModalOpenRef.current = isKeyModalOpen;
+  }, [isKeyModalOpen]);
 
-    setIsValidating(true);
-    setValidationError(null);
-
-    try {
-      const res = await fetch("/api/groq/models", {
-        headers: {
-          "x-groq-api-key": keyToTest.trim(),
-        },
-      });
-
-      const data = await res.json();
-
-      if (!res.ok) {
-        setIsValidated(false);
-        setValidationError(data.error || `Error ${res.status}: Verification failed`);
-        return false;
+  const setSelectedModel = useCallback((modelId: string) => {
+    setSelectedModelState(modelId);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(SAVED_MODEL_STORAGE, modelId);
+      } catch {
+        // Ignore storage errors
       }
-
-      if (data.models && Array.isArray(data.models) && data.models.length > 0) {
-        setModels(data.models);
-        // Automatically ensure activeModel is an accessible chat model from live models
-        setActiveModel((currentActive) => {
-          const isCurrentValid = data.models.some((m: GroqModel) => m.id === currentActive && isChatModel(m.id));
-          if (isCurrentValid) return currentActive;
-          const firstChat = data.models.find((m: GroqModel) => isChatModel(m.id));
-          return firstChat ? firstChat.id : data.models[0].id;
-        });
-      }
-      setIsValidated(true);
-      setValidationError(null);
-      return true;
-    } catch (err: unknown) {
-      setIsValidated(false);
-      setValidationError(err instanceof Error ? err.message : "Failed to connect to verification route");
-      return false;
-    } finally {
-      setIsValidating(false);
     }
   }, []);
 
-  // On mount, load key from storage
-  useEffect(() => {
-    let savedKey = "";
-    let preferredStorage: StorageType = "localStorage";
+  const fetchLiveModels = useCallback(
+    async (
+      keyToUse: string
+    ): Promise<{ ok: boolean; models?: GroqModel[]; error?: string }> => {
+      try {
+        const res = await fetch("/api/groq/models", {
+          method: "GET",
+          headers: { "x-groq-api-key": keyToUse },
+          cache: "no-store",
+        });
 
-    if (typeof window !== "undefined") {
-      const storedType = localStorage.getItem(STORAGE_TYPE_KEY) as StorageType | null;
-      if (storedType === "sessionStorage") {
-        preferredStorage = "sessionStorage";
-        savedKey = sessionStorage.getItem(STORAGE_KEY) || "";
-      } else {
-        savedKey = localStorage.getItem(STORAGE_KEY) || "";
+        const data = await res.json();
+        if (!res.ok) {
+          return {
+            ok: false,
+            error:
+              data?.error ||
+              (res.status === 401
+                ? "Invalid Groq API key. Please check the key and try again."
+                : `Validation failed (HTTP ${res.status}).`),
+          };
+        }
+
+        const list: GroqModel[] = Array.isArray(data?.models) ? data.models : [];
+        if (list.length === 0) {
+          return {
+            ok: false,
+            error: "Key authenticated, but no active models were returned.",
+          };
+        }
+
+        return { ok: true, models: list };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Network error while contacting Groq API.",
+        };
+      }
+    },
+    []
+  );
+
+  const validateAndConnect = useCallback(
+    async (
+      candidateKey: string,
+      rememberInBrowser: boolean
+    ): Promise<ConnectResult> => {
+      const trimmed = candidateKey.trim();
+      if (!trimmed) {
+        const msg = "Paste your Groq API key first.";
+        setValidationError(msg);
+        return { ok: false, error: msg };
       }
 
-      setStorageType(preferredStorage);
+      setIsValidating(true);
+      setValidationError(null);
 
-      if (savedKey) {
-        setApiKey(savedKey);
-        validateAndFetchModels(savedKey);
+      const result = await fetchLiveModels(trimmed);
+
+      setIsValidating(false);
+
+      if (!result.ok || !result.models) {
+        // Preserve any previously working key and never persist invalid keys
+        setValidationError(result.error || "Unable to validate key.");
+        return { ok: false, error: result.error };
       }
-    }
-  }, [validateAndFetchModels]);
 
-  const saveApiKey = async (newKey: string, newStorage: StorageType): Promise<boolean> => {
-    const trimmed = newKey.trim();
-    if (!trimmed) {
-      clearApiKey();
-      return false;
-    }
+      setApiKey(trimmed);
+      setModels(result.models);
+      setModelSource("live");
 
-    const isValid = await validateAndFetchModels(trimmed);
+      const nextStorage: StorageType = rememberInBrowser ? "localStorage" : "memory";
+      setStorageType(nextStorage);
 
-    // Save regardless of validation response so user can edit if they want, but update status
-    if (typeof window !== "undefined") {
-      if (newStorage === "localStorage") {
-        sessionStorage.removeItem(STORAGE_KEY);
-        localStorage.setItem(STORAGE_KEY, trimmed);
-        localStorage.setItem(STORAGE_TYPE_KEY, "localStorage");
-      } else {
-        localStorage.removeItem(STORAGE_KEY);
-        sessionStorage.setItem(STORAGE_KEY, trimmed);
-        localStorage.setItem(STORAGE_TYPE_KEY, "sessionStorage");
+      if (typeof window !== "undefined") {
+        if (rememberInBrowser) {
+          try {
+            window.localStorage.setItem(SAVED_KEY_STORAGE, trimmed);
+            window.localStorage.setItem(SAVED_REMEMBER_STORAGE, "true");
+          } catch {
+            // Fall back to memory if quota/privacy blocks storage
+            setStorageType("memory");
+          }
+        } else {
+          clearStoredSecrets();
+        }
       }
-    }
 
-    setApiKey(trimmed);
-    setStorageType(newStorage);
-    return isValid;
-  };
+      // Ensure active model exists in returned live catalog
+      setSelectedModelState((prev) => {
+        if (result.models?.some((m) => m.id === prev)) return prev;
+        return pickPreferredChatModel(result.models || []);
+      });
 
-  const clearApiKey = () => {
-    if (typeof window !== "undefined") {
-      localStorage.removeItem(STORAGE_KEY);
-      localStorage.removeItem(STORAGE_TYPE_KEY);
-      sessionStorage.removeItem(STORAGE_KEY);
-    }
-    setApiKey("");
-    setIsValidated(null);
+      setIsKeyModalOpen(false);
+      focusComposer();
+      return { ok: true };
+    },
+    [fetchLiveModels, focusComposer]
+  );
+
+  const disconnect = useCallback(() => {
+    clearStoredSecrets();
+    setApiKey(null);
+    setStorageType("memory");
+    setModels(FALLBACK_GROQ_MODELS);
+    setModelSource("fallback");
     setValidationError(null);
-    setModels(DEFAULT_GROQ_MODELS);
-  };
+    setSelectedModelState((prev) =>
+      FALLBACK_GROQ_MODELS.some((m) => m.id === prev)
+        ? prev
+        : "openai/gpt-oss-20b"
+    );
+  }, []);
 
-  const refreshModels = async () => {
-    if (apiKey) {
-      await validateAndFetchModels(apiKey);
+  const refreshModels = useCallback(async () => {
+    if (!apiKey) return;
+    setIsValidating(true);
+    const result = await fetchLiveModels(apiKey);
+    setIsValidating(false);
+    if (result.ok && result.models) {
+      setModels(result.models);
+      setModelSource("live");
+    } else if (result.error) {
+      setValidationError(result.error);
     }
-  };
+  }, [apiKey, fetchLiveModels]);
+
+  // Restore saved model preference and optional explicitly-remembered key on mount
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let cancelled = false;
+
+    const restoreSession = async () => {
+      try {
+        const savedModel = window.localStorage.getItem(SAVED_MODEL_STORAGE);
+        if (savedModel && !cancelled) {
+          setSelectedModelState(savedModel);
+        }
+
+        const remembered = window.localStorage.getItem(SAVED_REMEMBER_STORAGE);
+        const savedKey = window.localStorage.getItem(SAVED_KEY_STORAGE);
+        if (remembered === "true" && savedKey && !cancelled) {
+          await validateAndConnect(savedKey, true);
+        }
+      } catch {
+        // Ignore storage access restrictions
+      }
+    };
+
+    const timer = window.setTimeout(() => {
+      void restoreSession();
+    }, 0);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // Run once on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const openKeyModal = useCallback(() => {
+    setValidationError(null);
+    setIsKeyModalOpen(true);
+  }, []);
+
+  const closeKeyModal = useCallback(() => {
+    setValidationError(null);
+    setIsKeyModalOpen(false);
+    focusComposer();
+  }, [focusComposer]);
 
   return (
     <ApiKeyContext.Provider
       value={{
         apiKey,
         storageType,
-        isValidated,
+        isConnected: Boolean(apiKey),
+        models,
+        modelSource,
+        selectedModel,
+        setSelectedModel,
         isValidating,
         validationError,
-        models,
-        activeModel,
+        clearValidationError: () => setValidationError(null),
         isKeyModalOpen,
-        setActiveModel,
-        setIsKeyModalOpen,
-        saveApiKey,
-        clearApiKey,
+        openKeyModal,
+        closeKeyModal,
+        validateAndConnect,
+        disconnect,
         refreshModels,
+        registerComposerFocus,
+        focusComposer,
       }}
     >
       {children}
@@ -177,9 +311,9 @@ export function ApiKeyProvider({ children }: { children: React.ReactNode }) {
 }
 
 export function useApiKey() {
-  const context = useContext(ApiKeyContext);
-  if (!context) {
-    throw new Error("useApiKey must be used within an ApiKeyProvider");
+  const ctx = useContext(ApiKeyContext);
+  if (!ctx) {
+    throw new Error("useApiKey must be used inside ApiKeyProvider");
   }
-  return context;
+  return ctx;
 }

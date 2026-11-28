@@ -1,35 +1,31 @@
-export type TabId = 
-  | "chat-reasoning" 
-  | "vision-audio" 
-  | "agents-tools" 
-  | "safety-guardrails" 
-  | "batch-tiers";
+export type WorkspaceId =
+  | "chat"
+  | "vision"
+  | "transcription"
+  | "speech"
+  | "agents"
+  | "safety"
+  | "batch";
 
-export type ApiMode = "chat" | "responses";
+export type PlaygroundMode = "chat" | "studio";
 
-export type ServiceTier = "on_demand" | "flex";
+export type StorageType = "memory" | "localStorage";
 
-export type ReasoningEffort = "none" | "low" | "medium" | "high";
+export type ServiceTier = "on_demand" | "flex" | "auto";
 
-export type ReasoningFormat = "raw" | "parsed" | "hidden";
+export type ReasoningEffort = "none" | "default" | "low" | "medium" | "high";
+
+export type ReasoningFormat = "parsed" | "raw" | "hidden";
 
 export type StructuredOutputMode = "off" | "json_mode" | "json_schema";
 
-export interface JsonSchemaConfig {
-  name: string;
-  schema: string; // JSON string
-  strict: boolean;
-}
-
-export interface McpServerConfig {
-  id: string;
-  label: string;
-  url: string;
-  authHeader?: string;
-  isActive: boolean;
-  type: "custom" | "google_workspace";
-  service?: "gmail" | "calendar" | "drive";
-}
+export type ModelCategory =
+  | "reasoning"
+  | "vision"
+  | "production"
+  | "audio"
+  | "safety"
+  | "general";
 
 export interface GroqModel {
   id: string;
@@ -39,34 +35,72 @@ export interface GroqModel {
   active?: boolean;
   context_window?: number;
   max_output_tokens?: number;
-  category?: "reasoning" | "production" | "vision" | "audio" | "safety" | "general";
-  description?: string;
-  speed_estimate?: string;
+  max_completion_tokens?: number;
+  category?: ModelCategory;
   supports_reasoning?: boolean;
+  description?: string;
 }
 
-export interface ChatMessage {
+export interface ModelCapabilities {
+  isRetired: boolean;
+  category: ModelCategory;
+  supportsChat: boolean;
+  supportsVision: boolean;
+  supportsReasoning: boolean;
+  reasoningEfforts: ReasoningEffort[];
+  supportsReasoningFormat: boolean;
+  supportsBuiltInTools: boolean;
+  supportsTools: boolean;
+  supportsJsonMode: boolean;
+  supportsJsonSchema: boolean;
+  supportsServiceTier: boolean;
+  contextWindow: number;
+  maxOutputTokens: number;
+}
+
+export interface ToolDefinition {
   id: string;
-  role: "system" | "user" | "assistant" | "tool";
-  content: string;
-  reasoning_content?: string;
-  refusal?: string | null;
-  tool_calls?: ToolCall[];
-  tool_call_id?: string;
-  name?: string;
-  citations?: { title: string; url: string; snippet?: string }[];
-  code_output?: string;
-  metrics?: {
-    tokensPerSecond?: number;
-    timeToFirstTokenMs?: number;
-    totalLatencyMs?: number;
-    promptTokens?: number;
-    completionTokens?: number;
-    cachedTokens?: number;
-    totalTokens?: number;
-    retries?: number;
-  };
-  timestamp: number;
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  enabledInChat?: boolean;
+}
+
+export interface McpServerConfig {
+  id: string;
+  serverLabel: string;
+  serverUrl: string;
+  requireApproval: "never" | "always";
+  enabled: boolean;
+  connectorId?: string;
+  authorization?: string;
+}
+
+export interface JsonSchemaConfig {
+  name: string;
+  strict: boolean;
+  schema: string;
+}
+
+export interface Hyperparameters {
+  temperature: number;
+  maxTokens: number;
+  topP: number;
+  stream: boolean;
+  stopSequences: string[];
+  seed?: number;
+  serviceTier: ServiceTier;
+  reasoningEffort: ReasoningEffort;
+  reasoningFormat: ReasoningFormat;
+  structuredOutputMode: StructuredOutputMode;
+  jsonSchemaConfig: JsonSchemaConfig;
+  assistantPrefillEnabled: boolean;
+  assistantPrefill: string;
+  apiMode: "chat" | "responses";
+  browserSearchEnabled: boolean;
+  codeInterpreterEnabled: boolean;
+  parallelToolCalls: boolean;
+  safetyScreenEnabled: boolean;
 }
 
 export interface ToolCall {
@@ -78,107 +112,70 @@ export interface ToolCall {
   };
 }
 
-export interface ToolDefinition {
-  name: string;
-  description: string;
-  parameters: {
-    type: "object";
-    properties: Record<string, {
-      type: string;
-      description: string;
-      enum?: string[];
-    }>;
-    required?: string[];
-  };
-}
-
-export interface Hyperparameters {
-  apiMode: ApiMode;
-  serviceTier: ServiceTier;
-  temperature: number;
-  maxTokens: number;
-  topP: number;
-  stream: boolean;
-  seed?: number;
-  stopSequences: string[];
-  assistantPrefillEnabled: boolean;
-  assistantPrefill: string;
-  reasoningEffort: ReasoningEffort;
-  reasoningFormat: ReasoningFormat;
-  structuredOutputMode: StructuredOutputMode;
-  jsonSchemaConfig: JsonSchemaConfig;
-  responseFormat: "text" | "json_object";
-  browserSearchEnabled: boolean;
-  codeInterpreterEnabled: boolean;
-  prescreenWithGuardrail: boolean;
-}
-
-export interface SafetyCheckResult {
-  isSafe: boolean;
+export interface RunTelemetry {
   model: string;
-  flaggedType?: "violation" | "prompt_injection" | "jailbreak";
-  categoryCode?: string;
-  categoryName?: string;
-  confidenceScore?: number;
-  rationale?: string;
-  explanation?: string;
-  rawOutput: string;
-  latencyMs: number;
-  evaluationBreakdown: {
-    code: string;
-    name: string;
-    status: "pass" | "violation";
-    description: string;
-  }[];
+  ttftMs?: number;
+  totalMs?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  tokensPerSecond?: number;
+  cachedTokens?: number;
+  serviceTier?: string;
+  stopped?: boolean;
+  finishReason?: string;
 }
 
-export interface AudioTranscriptionResult {
-  text: string;
-  language?: string;
-  duration?: number;
-  segments?: {
-    id: number;
-    start: number;
-    end: number;
-    text: string;
-  }[];
-  words?: {
-    word: string;
-    start: number;
-    end: number;
-  }[];
-  latencyMs: number;
+export interface ChatMessage {
+  id: string;
+  role: "system" | "user" | "assistant" | "tool";
+  content: string;
+  reasoning?: string;
+  images?: string[];
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+  name?: string;
+  executedTools?: { type: string; arguments?: unknown; output?: unknown }[];
+  telemetry?: RunTelemetry;
+  isError?: boolean;
+  errorCode?: string;
+  stopped?: boolean;
+  createdAt: number;
+}
+
+export interface NormalizedRequestSpec {
+  title: string;
+  endpointPath: string;
+  upstreamUrl: string;
+  method: "POST" | "GET";
+  model?: string;
+  bodyType: "json" | "multipart" | "none";
+  payload?: Record<string, unknown>;
+  formFields?: Record<string, string>;
+  pythonMethod?: "chat" | "responses" | "transcription" | "translation" | "speech";
+}
+
+export interface PresetExample {
+  id: string;
+  workspace: WorkspaceId;
+  title: string;
+  summary: string;
+  model: string;
+  systemPrompt?: string;
+  prompt: string;
+  recommendedSettings?: Partial<Hyperparameters>;
 }
 
 export interface BatchItem {
   custom_id: string;
-  method: "POST";
-  url: "/v1/chat/completions" | "/v1/audio/transcriptions" | "/v1/audio/translations" | string;
-  body: {
-    model?: string;
-    messages?: { role: string; content: string }[];
-    max_tokens?: number;
-    temperature?: number;
-    [key: string]: unknown;
-  };
+  method: string;
+  url: string;
+  body: Record<string, unknown>;
 }
 
-export interface GroqBatchJob {
-  id: string;
-  object?: string;
-  endpoint: string;
-  input_file_id: string;
-  output_file_id?: string | null;
-  error_file_id?: string | null;
-  status: "validating" | "in_progress" | "finalizing" | "completed" | "failed" | "cancelled" | "expired";
-  created_at: number;
-  in_progress_at?: number | null;
-  completed_at?: number | null;
-  failed_at?: number | null;
-  request_counts: {
-    total: number;
-    completed: number;
-    failed: number;
-  };
-  metadata?: Record<string, string>;
+export interface SafetyCheckResult {
+  safe: boolean;
+  categories?: string[];
+  score?: number;
+  raw?: string;
 }

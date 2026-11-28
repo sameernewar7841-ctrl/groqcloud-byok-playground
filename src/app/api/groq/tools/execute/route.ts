@@ -7,22 +7,25 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { toolName, arguments: rawArgs } = body;
 
-    let args: Record<string, any> = {};
+    let args: Record<string, unknown> = {};
     if (typeof rawArgs === "string") {
       try {
-        args = JSON.parse(rawArgs);
+        args = JSON.parse(rawArgs) as Record<string, unknown>;
       } catch {
         args = {};
       }
     } else if (typeof rawArgs === "object" && rawArgs !== null) {
-      args = rawArgs;
+      args = rawArgs as Record<string, unknown>;
     }
 
     const startTime = Date.now();
 
     // 1. Built-in Local Tool: get_current_time
     if (toolName === "get_current_time") {
-      const timezone = args.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const timezone =
+        (typeof args.timezone === "string" && args.timezone) ||
+        Intl.DateTimeFormat().resolvedOptions().timeZone ||
+        "UTC";
       const now = new Date();
 
       const formatter = new Intl.DateTimeFormat("en-US", {
