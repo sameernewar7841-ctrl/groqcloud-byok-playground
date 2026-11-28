@@ -1,69 +1,118 @@
-import Image from "next/image";
+"use client";
+
+import React, { useState } from "react";
+import { ThemeProvider } from "@/context/ThemeContext";
+import { ApiKeyProvider } from "@/context/ApiKeyContext";
+import { WorkspaceProvider, useWorkspace } from "@/context/WorkspaceContext";
+import { AmbientEffectsProvider, useAmbientEffects } from "@/context/AmbientEffectsContext";
+import { Clouds2Background } from "@/components/effects/Clouds2Background";
+import { Noise } from "@/components/reactbits/Noise";
+import { TopBar } from "@/components/layout/TopBar";
+import { NavigationSidebar } from "@/components/layout/NavigationSidebar";
+import { InspectorPanel } from "@/components/layout/InspectorPanel";
+import { ApiKeyModal } from "@/components/modals/ApiKeyModal";
+import { CodeExportModal } from "@/components/modals/CodeExportModal";
+import { ChatReasoningTab } from "@/components/tabs/ChatReasoningTab";
+import { VisionAudioTab } from "@/components/tabs/VisionAudioTab";
+import { AgentsToolsTab } from "@/components/tabs/AgentsToolsTab";
+import { SafetyGuardrailsTab } from "@/components/tabs/SafetyGuardrailsTab";
+import { BatchTiersTab } from "@/components/tabs/BatchTiersTab";
+
+function WorkspaceShell() {
+  const { activeTab, setSystemPrompt } = useWorkspace();
+  const { cloudsEnabled, cloudsTheme, cloudsSpeed, cloudsOpacity, noiseEnabled } = useAmbientEffects();
+  const [injectedPrompt, setInjectedPrompt] = useState<string | undefined>(undefined);
+
+  const handleSelectPreset = (prompt: string, model?: string, sysPrompt?: string) => {
+    setInjectedPrompt(prompt);
+    if (sysPrompt) {
+      setSystemPrompt(sysPrompt);
+    }
+  };
+
+  const handleNewChat = () => {
+    setInjectedPrompt("");
+  };
+
+  return (
+    <div
+      className={`flex flex-col h-screen w-screen overflow-hidden font-sans antialiased relative transition-colors ${
+        cloudsEnabled
+          ? "bg-white/85 dark:bg-zinc-950/80 backdrop-blur-xs text-zinc-900 dark:text-zinc-100"
+          : "bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100"
+      }`}
+    >
+      {/* Vanta.js Clouds2 3D Shader Ambient Background */}
+      <Clouds2Background
+        config={{
+          enabled: cloudsEnabled,
+          theme: cloudsTheme,
+          speed: cloudsSpeed,
+          opacity: cloudsOpacity,
+        }}
+      />
+
+      {/* React Bits Noise Overlay */}
+      {noiseEnabled && <Noise opacity={0.035} />}
+
+      {/* Persistent Developer Workstation Top Bar */}
+      <TopBar />
+
+      {/* Main 3-Column Workstation Layout */}
+      <div className="flex-1 flex overflow-hidden relative z-10">
+        {/* Left Collapsible Navigation & History Sidebar */}
+        <NavigationSidebar
+          onSelectPrompt={handleSelectPreset}
+          onNewChat={handleNewChat}
+        />
+
+        {/* Center Interactive Playground Tab */}
+        <main
+          className={`flex-1 flex flex-col h-full overflow-hidden relative transition-colors ${
+            cloudsEnabled
+              ? "bg-white/70 dark:bg-zinc-950/70 backdrop-blur-xs"
+              : "bg-white dark:bg-zinc-950"
+          }`}
+        >
+          {activeTab === "chat-reasoning" && (
+            <ChatReasoningTab
+              externalPrompt={injectedPrompt}
+              onClearExternalPrompt={() => setInjectedPrompt(undefined)}
+            />
+          )}
+
+          {activeTab === "vision-audio" && <VisionAudioTab />}
+
+          {activeTab === "agents-tools" && <AgentsToolsTab />}
+
+          {activeTab === "safety-guardrails" && <SafetyGuardrailsTab />}
+
+          {activeTab === "batch-tiers" && <BatchTiersTab />}
+        </main>
+
+        {/* Right Collapsible Inspector & Telemetry Panel */}
+        <InspectorPanel />
+      </div>
+
+      {/* Global Security BYOK Modal */}
+      <ApiKeyModal />
+
+      {/* Global cURL & SDK Code Export Modal */}
+      <CodeExportModal />
+    </div>
+  );
+}
 
 export default function Home() {
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+    <ThemeProvider>
+      <ApiKeyProvider>
+        <WorkspaceProvider>
+          <AmbientEffectsProvider>
+            <WorkspaceShell />
+          </AmbientEffectsProvider>
+        </WorkspaceProvider>
+      </ApiKeyProvider>
+    </ThemeProvider>
   );
 }
